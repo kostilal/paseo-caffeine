@@ -55,8 +55,11 @@ Caffeine goes quiet for ten minutes (Paseo quit or crashed, the plugin disabled 
 load), when the guard puts sleep back. Caffeine beats every thirty seconds, into
 `~/.jobby-jobs/caffeine-lid-heartbeat`; after a reboot the ten minutes count from login, so a
 Paseo that starts at login picks lid mode up again. The heat check applies under the timer too.
-Lid mode that ended on a low battery or heat, or was turned off by Sleep now, the header
-or by hand, stays off until you ask for it again: while the switch is on and a timer or On
+Lid mode that ended on a low battery comes back by itself once the charger is in, while the
+switch is on and a timer or On still runs: for the rest of the timer, or with no end under On.
+Caffeine remembers why it ended only while it runs, so after Paseo restarts that one waits for
+you too. Lid mode that ended on heat, or was turned off by Sleep now, the header or by hand,
+stays off until you ask for it again. Until then, while the switch is on and a timer or On
 runs, the card says who turned it off and that a closed lid now sleeps the Mac, next to
 **Turn back on**, which picks lid mode up for the rest of the timer (or with no end under On).
 While lid mode is on, closing the lid puts the screen to sleep (`pmset displaysleepnow`,

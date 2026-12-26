@@ -252,7 +252,7 @@ export const OPERATIONS: CaffeineOperation[] = [
     fixed: { lidClosed: true },
     title: "Let the Mac run with the lid closed",
     description:
-      "Turn the lid switch on: while a timer or On runs, the Mac keeps running with its lid closed for as long as they last (lid mode; it still ends below 20% battery off the charger, or when the heat guard trips). Refused without the one-time permission, which only a person at the Mac can give.",
+      "Turn the lid switch on: while a timer or On runs, the Mac keeps running with its lid closed for as long as they last (lid mode; it still ends when the heat guard trips, or below 20% battery off the charger, coming back by itself once the charger is in). Refused without the one-time permission, which only a person at the Mac can give.",
     input: none,
     risk: "low",
     fields: ["mode", "until", ...LID, ...VERDICT],

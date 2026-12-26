@@ -94,9 +94,10 @@ export function createController(deps: ControllerDeps): Controller {
 
   /**
    * Lid mode follows the mode when the lid switch is on: the timer's deadline under a timer,
-   * no end under On. Off and Auto turn it off, and so does the switch. Only on a change a
-   * person made, never on a tick: lid mode that ended on a low battery or heat stays off
-   * until somebody picks again (a tick only ever turns off, see dropUnwantedLid). Lid mode
+   * no end under On. Off and Auto turn it off, and so does the switch. On a change a person
+   * made, and on the one tick that finds the charger back after a low battery ended lid mode
+   * (resumeOnCharger): lid mode that heat, Sleep now, the header or a hand ended stays off until
+   * somebody picks again (otherwise a tick only ever turns off, see dropUnwantedLid). Lid mode
    * Caffeine did not start (sleep switched off by hand) is not turned off by a mode change; a
    * timer or On with the switch on takes it over.
    */
@@ -138,15 +139,32 @@ export function createController(deps: ControllerDeps): Controller {
    * that did not take, a timer picked under On that could not take it over and has since run
    * out, a change cut short by a restart. It has no deadline, and its guard only steps in once
    * Caffeine has gone quiet, so while Caffeine runs nothing else would end it: every tick tries.
-   * Turning it off is the safe direction; a tick never turns lid mode on. Queued with the
-   * changes a person makes and decided when its turn comes, so it cannot undo an On picked in
-   * the meantime.
+   * Turning it off is the safe direction; the only time a tick turns lid mode on is
+   * resumeOnCharger. Queued with the changes a person makes and decided when its turn comes,
+   * so it cannot undo an On picked in the meantime.
    */
   function dropUnwantedLid(): void {
     if (!deps.lid?.status().forever) return;
     void oneAtATime(async () => {
       const lid = deps.lid;
       if (lid?.disable && lid.status().forever && !wantsLid()) await lid.disable(unwanted());
+    }).catch((failure) => log(`caffeine: lid change failed: ${String(failure)}`));
+  }
+
+  /**
+   * Lid mode that a low battery ended comes back once the charger is in, while the switch is on
+   * and a timer or On still runs: what ended it is gone. One try per ending: turning lid mode on
+   * clears why it ended, so a try that fails shows its error on the tile instead of being
+   * repeated every tick. Why it ended is kept in memory only, so after a restart lid mode waits
+   * for Turn back on. Queued like dropUnwantedLid, and decided again when its turn comes.
+   */
+  function resumeOnCharger(): void {
+    const due = () => deps.lid?.status().ended === "battery" && battery?.external === true && wantsLid();
+    if (!due()) return;
+    void oneAtATime(async () => {
+      if (!due()) return;
+      log("caffeine: the charger is in, lid mode back on after the low battery");
+      await syncLid();
     }).catch((failure) => log(`caffeine: lid change failed: ${String(failure)}`));
   }
 
@@ -170,6 +188,7 @@ export function createController(deps: ControllerDeps): Controller {
       await deps.write(stored);
     }
     dropUnwantedLid();
+    resumeOnCharger();
 
     // A heat trip with the lid closed outranks the mode: on the charger caffeinate's `-s` would
     // turn every sleep into a DarkWake. The mode itself is left as it is.

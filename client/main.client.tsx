@@ -537,8 +537,8 @@ function LidCard({
   const ours = lid.forever || lid.until !== "";
   const remainingMs = lid.until === "" ? 0 : Math.max(0, Date.parse(lid.until) - now);
   // The switch is on and a timer or On is running, yet lid mode is off: Sleep now, the header,
-  // a low battery or heat turned it off, and nothing turns it back on by itself. Said plainly,
-  // with a way back, because a closed lid now sleeps the Mac.
+  // a low battery or heat turned it off, and only the charger, after a low battery, turns it
+  // back on by itself. Said plainly, with a way back, because a closed lid now sleeps the Mac.
   const paused = !needsSetup && !lid.on && status.lidClosed && (status.mode === "timer" || status.mode === "on");
   // A heat trip that has not cooled down: lid mode stays off, and says until when.
   const latch = status.thermal.latch;

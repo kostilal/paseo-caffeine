@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createController } from "./controller.server.ts";
 import type { Keeper } from "./keeper.server.ts";
 import type { Stored } from "./policy.ts";
-import type { LidStatus } from "../shared/caffeine.shared.ts";
+import type { Battery, LidStatus } from "../shared/caffeine.shared.ts";
 import { GRACE_MS } from "./policy.ts";
 
 /**
@@ -23,6 +23,8 @@ function fakeLid(delayMs = 0, fail: { timed?: boolean; disable?: number } = {}) 
     enable: async (length: number | "forever", untilMs?: number) => {
       // Switching lid mode takes real time (sudo, pmset); the state lands at the end.
       if (delayMs > 0) await pause();
+      // A new attempt, as in the real one: why it ended before is no longer the news.
+      state = { ...state, ended: "", stopped: "" };
       calls.push(length === "forever" ? "forever" : `until ${new Date(untilMs ?? 0).toISOString()}`);
       if (length !== "forever" && fail.timed) return;
       state = length === "forever"
@@ -37,9 +39,9 @@ function fakeLid(delayMs = 0, fail: { timed?: boolean; disable?: number } = {}) 
       }
       state = { ...state, on: false, forever: false, until: "", minutes: 0 };
     },
-    /** Lid mode ending by itself, the way a low battery ends it. */
-    endByItself: () => {
-      state = { ...state, on: false, forever: false, until: "", minutes: 0, ended: "battery" };
+    /** Lid mode ending by itself, the way a low battery ends it, or turned off for another reason. */
+    endByItself: (why: Partial<Pick<LidStatus, "ended" | "stopped">> = { ended: "battery" }) => {
+      state = { ...state, on: false, forever: false, until: "", minutes: 0, ended: why.ended ?? "", stopped: why.stopped ?? "" };
     },
   };
 }
@@ -47,7 +49,11 @@ function fakeLid(delayMs = 0, fail: { timed?: boolean; disable?: number } = {}) 
 /** A tick queues its turn-off behind the changes a person makes; this lets it run. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
-function fakes(initial: Stored, running: () => number | null, lid?: ReturnType<typeof fakeLid>) {
+/** The battery off the charger, and on it. */
+const onBattery = (percent: number): Battery => ({ percent, charging: false, charged: false, external: false, minutes: 60, adapterWatts: null, inputWatts: null, batteryWatts: -12 });
+const onCharger = (percent: number): Battery => ({ percent, charging: true, charged: false, external: true, minutes: 90, adapterWatts: 96, inputWatts: 61, batteryWatts: 38 });
+
+function fakes(initial: Stored, running: () => number | null, lid?: ReturnType<typeof fakeLid>, battery?: () => Battery | null) {
   let stored = initial;
   const writes: Stored[] = [];
   const held: Array<number | undefined> = [];
@@ -57,6 +63,7 @@ function fakes(initial: Stored, running: () => number | null, lid?: ReturnType<t
   let clock = Date.parse("2026-09-09T18:00:00.000Z");
   let wakeUrl = "";
   let sleepCalls = 0;
+  const logs: string[] = [];
   const keeper: Keeper = {
     active: () => active,
     error: () => "",
@@ -79,6 +86,7 @@ function fakes(initial: Stored, running: () => number | null, lid?: ReturnType<t
     },
     keeper,
     runningCount: async () => running(),
+    ...(battery ? { readBattery: async () => battery() } : {}),
     wakeUrl: () => wakeUrl,
     sleepNow: () => {
       sleepCalls += 1;
@@ -86,11 +94,13 @@ function fakes(initial: Stored, running: () => number | null, lid?: ReturnType<t
     now: () => clock,
     tickMs: 60 * 60_000, // never fires during a test
     lid,
+    log: (line) => logs.push(line),
   });
   return {
     controller,
     keeper,
     writes,
+    logs,
     held,
     heldDisplay,
     releaseCount: () => releases,
@@ -376,7 +386,7 @@ test("asking for lid mode back under Auto or with the switch off does nothing", 
   }
 });
 
-test("lid mode that ended by itself is not turned back on by a tick", async () => {
+test("lid mode that ended by itself is not turned back on by a tick without the charger", async () => {
   const lid = fakeLid();
   const f = fakes({ mode: "off", until: "", keepDisplay: false, lidClosed: true }, () => 0, lid);
   await f.controller.start();
@@ -385,6 +395,91 @@ test("lid mode that ended by itself is not turned back on by a tick", async () =
   await f.controller.tick();
   await f.controller.tick();
   assert.deepEqual(lid.calls, ["forever"]);
+  f.controller.stop();
+});
+
+test("lid mode a low battery ended comes back with no end on the first tick on the charger, under On", async () => {
+  const lid = fakeLid();
+  let battery = onBattery(19);
+  const f = fakes({ mode: "off", until: "", keepDisplay: false, lidClosed: true }, () => 0, lid, () => battery);
+  await f.controller.start();
+  await f.controller.set({ mode: "on" });
+  lid.endByItself({ ended: "battery" });
+  await f.controller.tick();
+  await settled();
+  assert.deepEqual(lid.calls, ["forever"], "off the charger it stays off");
+  battery = onCharger(19);
+  await f.controller.tick();
+  await settled();
+  assert.deepEqual(lid.calls, ["forever", "forever"]);
+  assert.equal(lid.status().on, true);
+  assert.equal(lid.status().forever, true);
+  assert.equal(f.logs.filter((line) => line.includes("back on after the low battery")).length, 1, "the log says why it came back");
+  f.controller.stop();
+});
+
+test("under a timer, lid mode a low battery ended comes back on the charger for the rest of the timer", async () => {
+  const lid = fakeLid();
+  let battery = onBattery(19);
+  const f = fakes({ mode: "off", until: "", keepDisplay: false, lidClosed: true }, () => 0, lid, () => battery);
+  await f.controller.start();
+  await f.controller.set({ mode: "timer", minutes: 60 });
+  lid.endByItself({ ended: "battery" });
+  f.advance(15 * 60_000);
+  battery = onCharger(19);
+  await f.controller.tick();
+  await settled();
+  assert.deepEqual(lid.calls, ["until 2026-09-09T19:00:00.000Z", "until 2026-09-09T19:00:00.000Z"]);
+  assert.equal(lid.status().minutes, 45, "the rest of the timer, not a new length");
+  f.controller.stop();
+});
+
+test("on the charger, lid mode that heat, Sleep now, the header or a hand ended stays off", async () => {
+  for (const why of [{ ended: "heat" }, { stopped: "sleep" }, { stopped: "off" }, { stopped: "manual" }] as const) {
+    const lid = fakeLid();
+    const f = fakes({ mode: "off", until: "", keepDisplay: false, lidClosed: true }, () => 0, lid, () => onCharger(80));
+    await f.controller.start();
+    await f.controller.set({ mode: "on" });
+    lid.endByItself(why);
+    await f.controller.tick();
+    await settled();
+    assert.deepEqual(lid.calls, ["forever"], JSON.stringify(why));
+    f.controller.stop();
+  }
+});
+
+test("lid mode a low battery ended stays off on the charger once the switch is off or the mode is Auto", async () => {
+  for (const change of ["switch off", "auto"] as const) {
+    const lid = fakeLid();
+    let battery = onBattery(19);
+    const f = fakes({ mode: "off", until: "", keepDisplay: false, lidClosed: true }, () => 0, lid, () => battery);
+    await f.controller.start();
+    await f.controller.set({ mode: "on" });
+    lid.endByItself({ ended: "battery" });
+    if (change === "switch off") await f.controller.setOptions({ lidClosed: false });
+    else await f.controller.set({ mode: "auto" });
+    battery = onCharger(19);
+    await f.controller.tick();
+    await settled();
+    assert.deepEqual(lid.calls, ["forever"], change);
+    // Nor does the log claim it came back, every tick, while the charger stays in.
+    assert.deepEqual(f.logs.filter((line) => line.includes("back on after the low battery")), [], change);
+    f.controller.stop();
+  }
+});
+
+test("the charger brings lid mode back once: a try that fails is not repeated on every tick", async () => {
+  const lid = fakeLid(0, { timed: true });
+  const f = fakes({ mode: "off", until: "", keepDisplay: false, lidClosed: true }, () => 0, lid, () => onCharger(19));
+  await f.controller.start();
+  await f.controller.set({ mode: "timer", minutes: 60 });
+  lid.endByItself({ ended: "battery" });
+  for (let i = 0; i < 3; i += 1) {
+    f.advance(30_000);
+    await f.controller.tick();
+    await settled();
+  }
+  assert.deepEqual(lid.calls, ["until 2026-09-09T19:00:00.000Z", "until 2026-09-09T19:00:00.000Z"], "one try on the charger, then the tile's error");
   f.controller.stop();
 });
 
